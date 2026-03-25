@@ -1,0 +1,9 @@
+Izquierda Arriba: 40°23'15.96"N 3°38'01.96"W
+
+Izquierda Abajo: 40°23'09.00"N 3°38'01.99"W
+
+Derecha Arriba: 40°23'15.98"N 3°37'49.00"W
+
+Derecha Abajo: 40°23'08.98"N 3°37'48.98"W
+
+INSIA: 40°23'13.03"N 3°37'53.98"W
