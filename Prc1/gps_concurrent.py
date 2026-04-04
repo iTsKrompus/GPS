@@ -61,6 +61,7 @@ class GPS:
     def parse_line(self, line):
         fields = line.split(',')
         if fields[0] == '$GPGGA' and len(fields) >= 10:
+            print(line)
             hh, mm, ss = None, None, None
             if fields[1]:
                 time = fields[1]
@@ -102,18 +103,20 @@ class GPS:
         C = ep2 * math.cos(lat_rad)**2
         A = math.cos(lat_rad) * (lon_rad - lon0_rad)
 
-        m_term1 = (1 - (e2 / 4) - (3 * e2**2 / 64) - (5 * e2**3 / 256)) * lat_rad
-        m_term2 = (3 * e2 / 8 + 3 * e2**2 / 32 + 45 * e2**3 / 1024) * math.sin(2 * lat_rad)
-        m_term3 = (15 * e2**2 / 256 + 45 * e2**3 / 1024) * math.sin(4 * lat_rad)
-        m_term4 = (35 * e2**3 / 3072) * math.sin(6 * lat_rad)
-        M = a * (m_term1 - m_term2 + m_term3 - m_term4)
-
+        m1 = (1 - (e2 / 4) - (3 * e2**2 / 64) - (5 * e2**3 / 256)) * lat_rad
+        m2 = (3 * e2 / 8 + 3 * e2**2 / 32 + 45 * e2**3 / 1024) * math.sin(2 * lat_rad)
+        m3 = (15 * e2**2 / 256 + 45 * e2**3 / 1024) * math.sin(4 * lat_rad)
+        m4 = (35 * e2**3 / 3072) * math.sin(6 * lat_rad)
+        M = a * (m1 - m2 + m3 - m4)
+    
+        # Easting
         x_pos = 0.9996 * N * (
             A +
             (1 - T + C) * A**3 / 6 +
             (5 - 18 * T + T**2 + 72 * C - 58 * ep2) * A**5 / 120
         ) + 500000
 
+        # Northing
         y_pos = 0.9996 * (
             M + N * math.tan(lat_rad) * (
                 A**2 / 2 +
