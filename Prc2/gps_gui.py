@@ -8,58 +8,73 @@ import time
 
 class GPS:
     def __init__(self, port='/dev/ttyACM0', baudrate=9600):
-        self.port = port
-        self.baudrate = baudrate
-        self.ser = None
-        self.running = False
-        self.thread = None
-        self.lock = threading.Lock()
-        self.current_data = {'hh': None, 'mm': None, 'ss': None, 'lat': None, 'lon': None, 'x': None, 'y': None}
+            self.port = port
+            self.baudrate = baudrate
+            self.ser = None
+            self.running = False
+            self.thread = None
+            self.lock = threading.Lock()
+            self.current_data = {
+                'hh': None, 'mm': None, 'ss': None, 
+                'lat': None, 'lon': None, 
+                'x': None, 'y': None,
+                'speed': 0.0, 'angle': 0.0
+            }
+            self.last_x = None
+            self.last_y = None
+            self.last_t = None
 
     def start(self):
-        if self.running:
-            return
-        
+        if(self.running): return
         try:
             self.ser = serial.Serial(self.port, self.baudrate, timeout=1)
             self.running = True
             self.thread = threading.Thread(target=self.read_loop, daemon=True)
             self.thread.start()
-        except serial.SerialException as e:
+        except(serial.SerialException) as e:
             raise RuntimeError(f"Failed to open serial port: {e}")
 
     def stop(self):
         self.running = False
-        if self.thread:
-            self.thread.join()
-        if self.ser:
-            self.ser.close()
+        if(self.thread): self.thread.join()
+        if(self.ser): self.ser.close()
 
     def get_data(self):
-        with self.lock:
+        with(self.lock):
             return self.current_data.copy()
 
     def read_loop(self):
-        while self.running:
+        while(self.running):
             try:
                 line = self.ser.readline().decode('ascii', errors='replace').strip()
-                if line:
+                if(line):
                     data = self.parse_line(line)
-                    if data:
-                        if data['lat'] and data['lon']:
-                            x, y = self.gk_projection(data['lat'], data['lon'])
-                            
-                            with self.lock:
-                                self.current_data['hh'] = data['hh']
-                                self.current_data['mm'] = data['mm']
-                                self.current_data['ss'] = data['ss']
-                                self.current_data['lat'] = data['lat']
-                                self.current_data['lon'] = data['lon']
-                                self.current_data['x'] = x
-                                self.current_data['y'] = y
-            except Exception as e:
-                if self.running:
-                    print(f"Error reading GPS: {e}")
+                    if(data and data['lat'] and data['lon']):
+                        x, y = self.gk_projection(data['lat'], data['lon'])
+                        curr_t = time.time()
+                        
+                        speed = 0.0
+                        angle = self.current_data['angle']
+
+                        if(self.last_x is not None):
+                            dt = curr_t - self.last_t
+                            dx = x - self.last_x
+                            dy = y - self.last_y
+                            dist = math.sqrt(dx**2 + dy**2)
+                            if(dt > 0): speed = dist / dt
+                            if(dist > 0.1): angle = math.degrees(math.atan2(dx, dy))
+
+                        with(self.lock):
+                            self.current_data.update({
+                                'hh': data['hh'], 'mm': data['mm'], 'ss': data['ss'],
+                                'lat': data['lat'], 'lon': data['lon'],
+                                'x': x, 'y': y, 'speed': speed, 'angle': angle
+                            })
+
+                        self.last_x, self.last_y, self.last_t = x, y, curr_t
+
+            except(Exception) as e:
+                if(self.running): print(f"Error reading GPS: {e}")
 
     def parse_line(self, line):
         fields = line.split(',')
@@ -129,24 +144,17 @@ class GPS:
         # print(f'lat: {lat}, lon: {lon}, x: {x_pos}, y: {y_pos}')
         return x_pos, y_pos
 
-import time
-import math
-import threading
-
 class GpsMock:
-    def __init__(self, speed=25.0):
-        self.waypoints = [
-            (446387.002444, 4470898.123225), # insia
-            (446199.506575, 4470989.810277), # arriba izq
-            (446505.063644, 4470988.242708), # arriba der
-            (446503.996757, 4470772.408444), # abajo der
-            (446197.260877, 4470775.217740), # abajo izq
+    def __init__(self, waypoints=None, speed=25.0):
+        self.waypoints = waypoints if waypoints else [
+            (446387.002444, 4470898.123225),
+            (446199.506575, 4470989.810277),
+            (446505.063644, 4470988.242708),
+            (446503.996757, 4470772.408444),
+            (446197.260877, 4470775.217740),
         ]
-        self.speed = speed
-        if len(self.waypoints) == 1:
-            self.current_target_idx = 0
-        else:
-            self.current_target_idx = 1
+        self.speed = float(speed)
+        self.current_target_idx = 1 if(len(self.waypoints) > 1) else 0
         self.running = False
         self.thread = None
         self.lock = threading.Lock()
@@ -155,54 +163,63 @@ class GpsMock:
         self.pos_x = float(start_x)
         self.pos_y = float(start_y)
         
-        self.current_data = {'hh': 0, 'mm': 0, 'ss': 0, 'lat': 40.4167, 'lon': -3.7033, 'x': self.pos_x, 'y': self.pos_y}
+        self.current_data = {
+            'hh': 0, 'mm': 0, 'ss': 0, 
+            'lat': 40.4167, 'lon': -3.7033, 
+            'x': self.pos_x, 'y': self.pos_y,
+            'speed': 0.0, 'angle': 0.0
+        }
 
     def start(self):
-        if self.running: return
+        if(self.running): return
         self.running = True
         self.thread = threading.Thread(target=self.simulate, daemon=True)
         self.thread.start()
 
     def stop(self):
         self.running = False
-        if self.thread: self.thread.join()
+        if(self.thread): self.thread.join()
 
     def get_data(self):
-        with self.lock:
+        with(self.lock):
             return self.current_data.copy()
 
     def simulate(self):
         dt = 0.05
-        while self.running:
+        while(self.running):
             target_x, target_y = self.waypoints[self.current_target_idx]
             
             dx = target_x - self.pos_x
             dy = target_y - self.pos_y
-            distance_to_target = math.sqrt(dx**2 + dy**2)
+            dist = math.sqrt(dx**2 + dy**2)
+            step = self.speed * dt
             
-            step_distance = self.speed * dt
+            angle = math.degrees(math.atan2(dx, dy))
             
-            if distance_to_target <= step_distance:
+            if(dist <= step):
                 self.pos_x = float(target_x)
                 self.pos_y = float(target_y)
                 self.current_target_idx = (self.current_target_idx + 1) % len(self.waypoints)
             else:
-                self.pos_x += (dx / distance_to_target) * step_distance
-                self.pos_y += (dy / distance_to_target) * step_distance
+                self.pos_x += (dx / dist) * step
+                self.pos_y += (dy / dist) * step
             
-            # Aproximacion de coordenadas para telemetria
             fake_lat = 40.4167 + (self.pos_y - 512) / 111111.0
             fake_lon = -3.7033 + (self.pos_x - 512) / (111111.0 * math.cos(math.radians(40.4167)))
             t = time.localtime()
             
-            with self.lock:
-                self.current_data['x'] = self.pos_x
-                self.current_data['y'] = self.pos_y
-                self.current_data['lat'] = fake_lat
-                self.current_data['lon'] = fake_lon
-                self.current_data['hh'] = t.tm_hour
-                self.current_data['mm'] = t.tm_min
-                self.current_data['ss'] = t.tm_sec
+            with(self.lock):
+                self.current_data.update({
+                    'x': self.pos_x,
+                    'y': self.pos_y,
+                    'lat': fake_lat,
+                    'lon': fake_lon,
+                    'speed': self.speed,
+                    'angle': angle,
+                    'hh': t.tm_hour,
+                    'mm': t.tm_min,
+                    'ss': t.tm_sec
+                })
                 
             time.sleep(dt)
 
@@ -210,8 +227,10 @@ class GpsMock:
 SCREEN_WIDTH  = 800
 SCREEN_HEIGHT = 600
 # Escala de la imagen
-SCALE_X = 3.15
-SCALE_Y = 3.15
+# SCALE_X = 3.15
+# SCALE_Y = 3.15
+SCALE_X = 2.72
+SCALE_Y = 3.56
 # Datos INSIA (Punto de referencia)
 REF_UTM_X = 446387.002444
 REF_UTM_Y = 4470898.123225
@@ -228,8 +247,9 @@ class GpsGui:
         self.map_img = ImageTk.PhotoImage(Image.open("resources/insia.png"))
         self.map_id = self.canvas.create_image(0, 0, image=self.map_img, anchor="nw")
 
-        self.arrow_img = ImageTk.PhotoImage(Image.open("resources/arrow_64x64.png"))
-        self.arrow_id = self.canvas.create_image(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2, image=self.arrow_img, anchor="center")
+        self.arrow_pil = Image.open("resources/arrow_64x64.png")
+        self.arrow_tk = ImageTk.PhotoImage(self.arrow_pil)
+        self.arrow_id = self.canvas.create_image(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2, image=self.arrow_tk, anchor="center")
 
         self.text_id = self.canvas.create_text(
             10, 10,
@@ -238,12 +258,26 @@ class GpsGui:
             font=("Monospace", 12, "bold")
         )
 
+        self.speed_id = self.canvas.create_text(
+            10, SCREEN_HEIGHT - 10,
+            anchor="sw",
+            fill="red",
+            font=("Monospace", 16, "bold")
+        )
+
     def refresh(self):
         data = self.gps.get_data()
         if(data['x'] is not None and data['y'] is not None):
             gps_x, gps_y = data['x'], data['y']
 
             self.canvas.itemconfig(self.text_id, text=f"LAT: {data['lat']:.4f}\nLON: {data['lon']:.4f}")
+            self.canvas.itemconfig(self.speed_id, text=f"SPEED: {(data['speed'] * (36 / 10)):.2f} km/h")
+
+            # Rotation logic
+            # Using -angle because PIL rotates counter-clockwise
+            rotated = self.arrow_pil.rotate(-data['angle'], resample=Image.BICUBIC)
+            self.arrow_tk = ImageTk.PhotoImage(rotated)
+            self.canvas.itemconfig(self.arrow_id, image=self.arrow_tk)
 
             u_gps = REF_PX_U + (gps_x - REF_UTM_X) * SCALE_X
             v_gps = REF_PX_V + (REF_UTM_Y - gps_y) * SCALE_Y
@@ -258,16 +292,11 @@ class GpsGui:
 def main():
     port = sys.argv[1] if len(sys.argv) > 1 else '/dev/ttyACM0'
 
-    gps = GPS(port, 9600)
-    # gps = GpsMock()
+    #gps = GPS(port, 9600)
+    gps = GpsMock()
 
     root = tk.Tk()
     root.title("GPS")
-
-    # x: 449993.8008008236, y: 4509306.301561669
-    tiles = [
-        ("resources/insia.png", 446387.002444, 4470898.123225),
-    ]
 
     gui = GpsGui(root, gps)
     
