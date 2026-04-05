@@ -141,17 +141,16 @@ class GPS:
                 (61 - 58 * T + T**2 + 600 * C - 330 * ep2) * A**6 / 720
             )
         )
-        # print(f'lat: {lat}, lon: {lon}, x: {x_pos}, y: {y_pos}')
         return x_pos, y_pos
 
 class GpsMock:
     def __init__(self, waypoints=None, speed=25.0):
         self.waypoints = waypoints if waypoints else [
-            (446387.002444, 4470898.123225),
-            (446199.506575, 4470989.810277),
-            (446505.063644, 4470988.242708),
-            (446503.996757, 4470772.408444),
-            (446197.260877, 4470775.217740),
+            (446390, 4470855), # insia
+            (446160, 4471000), # ar izq
+            (446660, 4471000), # ar der
+            (446660, 4470700), # ab der
+            (446160, 4470700), # ab izq
         ]
         self.speed = float(speed)
         self.current_target_idx = 1 if(len(self.waypoints) > 1) else 0
@@ -227,16 +226,16 @@ class GpsMock:
 SCREEN_WIDTH  = 800
 SCREEN_HEIGHT = 600
 # Escala de la imagen
-# SCALE_X = 3.15
-# SCALE_Y = 3.15
-SCALE_X = 2.72
-SCALE_Y = 3.56
+#SCALE_X = 3.4
+#SCALE_Y = 3.46
+SCALE_X = 3.4
+SCALE_Y = 3.2
 # Datos INSIA (Punto de referencia)
-REF_UTM_X = 446387.002444
-REF_UTM_Y = 4470898.123225
+REF_UTM_X = 446390
+REF_UTM_Y = 4470856
 # Posicion insia pixeles
-REF_PX_U = 700
-REF_PX_V = 380
+REF_PX_U = 820
+REF_PX_V = 480
 class GpsGui:
     def __init__(self, root, gps_instance):
         self.root = root
@@ -244,7 +243,7 @@ class GpsGui:
         self.canvas = tk.Canvas(root, width=SCREEN_WIDTH, height=SCREEN_HEIGHT, bg='black')
         self.canvas.pack()
 
-        self.map_img = ImageTk.PhotoImage(Image.open("resources/insia.png"))
+        self.map_img = ImageTk.PhotoImage(Image.open("resources/insia_utm.png"))
         self.map_id = self.canvas.create_image(0, 0, image=self.map_img, anchor="nw")
 
         self.arrow_pil = Image.open("resources/arrow_64x64.png")
@@ -267,6 +266,7 @@ class GpsGui:
 
     def refresh(self):
         data = self.gps.get_data()
+        print(data)
         if(data['x'] is not None and data['y'] is not None):
             gps_x, gps_y = data['x'], data['y']
 
@@ -292,8 +292,8 @@ class GpsGui:
 def main():
     port = sys.argv[1] if len(sys.argv) > 1 else '/dev/ttyACM0'
 
-    #gps = GPS(port, 9600)
-    gps = GpsMock()
+    gps = GPS(port, 9600)
+    # gps = GpsMock()
 
     root = tk.Tk()
     root.title("GPS")
