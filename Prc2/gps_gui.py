@@ -44,37 +44,46 @@ class GPS:
             return self.current_data.copy()
 
     def read_loop(self):
+        # umbral para el filtro
+        alpha = 0.15
         while(self.running):
             try:
                 line = self.ser.readline().decode('ascii', errors='replace').strip()
                 if(line):
                     data = self.parse_line(line)
                     if(data and data['lat'] and data['lon']):
-                        x, y = self.gk_projection(data['lat'], data['lon'])
+                        new_x, new_y = self.gk_projection(data['lat'], data['lon'])
                         curr_t = time.time()
                         
-                        speed = 0.0
-                        angle = self.current_data['angle']
-
-                        if(self.last_x is not None):
-                            dt = curr_t - self.last_t
-                            dx = x - self.last_x
-                            dy = y - self.last_y
-                            dist = math.sqrt(dx**2 + dy**2)
-                            if(dt > 0): speed = dist / dt
-                            if(dist > 0.1): angle = math.degrees(math.atan2(dx, dy))
-
                         with(self.lock):
-                            self.current_data.update({
-                                'hh': data['hh'], 'mm': data['mm'], 'ss': data['ss'],
-                                'lat': data['lat'], 'lon': data['lon'],
-                                'x': x, 'y': y, 'speed': speed, 'angle': angle
-                            })
+                            if(self.current_data['x'] is None):
+                                self.current_data['x'] = new_x
+                                self.current_data['y'] = new_y
+                                self.current_data['speed'] = 0.0
+                                self.current_data['angle'] = 0.0
+                            else:
+                                self.current_data['x'] = alpha * new_x + (1 - alpha) * self.current_data['x']
+                                self.current_data['y'] = alpha * new_y + (1 - alpha) * self.current_data['y']
+                            
+                            if(self.last_t is not None):
+                                dt = curr_t - self.last_t
+                                dx = self.current_data['x'] - self.last_x
+                                dy = self.current_data['y'] - self.last_y
+                                dist = math.sqrt(dx**2 + dy**2)
+                                
+                                if(dt > 0):
+                                    inst_speed = dist / dt
+                                    self.current_data['speed'] = alpha * inst_speed + (1 - alpha) * self.current_data['speed']
+                                
+                                if(dist > 0.1):
+                                    inst_angle = math.degrees(math.atan2(dx, dy))
+                                    self.current_data['angle'] = alpha * inst_angle + (1 - alpha) * self.current_data['angle']
 
-                        self.last_x, self.last_y, self.last_t = x, y, curr_t
-
+                            self.current_data.update({'hh':data['hh'], 'mm':data['mm'], 'ss':data['ss'], 'lat':data['lat'], 'lon':data['lon']})
+                            
+                        self.last_x, self.last_y, self.last_t = self.current_data['x'], self.current_data['y'], curr_t
             except(Exception) as e:
-                if(self.running): print(f"Error reading GPS: {e}")
+                if(self.running): print(f"Error: {e}")
 
     def parse_line(self, line):
         fields = line.split(',')
@@ -144,8 +153,8 @@ class GPS:
         return x_pos, y_pos
 
 class GpsMock:
-    def __init__(self, waypoints=None, speed=25.0):
-        self.waypoints = waypoints if waypoints else [
+    def __init__(self, speed=25.0):
+        self.waypoints = [
             (446390, 4470855), # insia
             (446160, 4471000), # ar izq
             (446660, 4471000), # ar der
@@ -226,8 +235,6 @@ class GpsMock:
 SCREEN_WIDTH  = 800
 SCREEN_HEIGHT = 600
 # Escala de la imagen
-#SCALE_X = 3.4
-#SCALE_Y = 3.46
 SCALE_X = 3.4
 SCALE_Y = 3.2
 # Datos INSIA (Punto de referencia)
@@ -266,11 +273,10 @@ class GpsGui:
 
     def refresh(self):
         data = self.gps.get_data()
-        print(data)
         if(data['x'] is not None and data['y'] is not None):
             gps_x, gps_y = data['x'], data['y']
 
-            self.canvas.itemconfig(self.text_id, text=f"LAT: {data['lat']:.4f}\nLON: {data['lon']:.4f}")
+            self.canvas.itemconfig(self.text_id, text=f"LAT: {data['lat']:.4f}\nLON: {data['lon']:.4f}", fill="white")
             self.canvas.itemconfig(self.speed_id, text=f"SPEED: {(data['speed'] * (36 / 10)):.2f} km/h")
 
             # Rotation logic
@@ -286,6 +292,10 @@ class GpsGui:
             map_screen_y = (SCREEN_HEIGHT // 2) - v_gps
 
             self.canvas.coords(self.map_id, map_screen_x, map_screen_y)
+
+        else:
+            self.canvas.itemconfig(self.text_id, text="Waiting for GPS", fill="red")
+            self.canvas.itemconfig(self.speed_id, text="")
 
         self.root.after(33, self.refresh)
 
