@@ -108,7 +108,7 @@ class GPS:
             raise RuntimeError(f"Failed to open serial port: {e}")
 
     def stop(self):
-        self.running = False
+        self.running = False    
         if(self.thread): self.thread.join()
         if(self.ser): self.ser.close()
 
@@ -227,7 +227,7 @@ class GPS:
 #  Código original — GpsMock (sin cambios)
 # ──────────────────────────────────────────────────────────────
 class GpsMock:
-    def __init__(self, speed=25.0):
+    def __init__(self, speed=6.0):
         self.waypoints = [
             (446390, 4470855), # insia
             (446160, 4471000), # ar izq
@@ -370,34 +370,6 @@ class GpsGui:
             font=("Monospace", 11)
         )
 
-        # NUEVO ③ — Widget de velocidad (tres rectángulos coloreados)
-        bx = SPEED_WIDGET_X
-        by = SPEED_WIDGET_Y
-        bw = SPEED_WIDGET_W
-        bh = SPEED_WIDGET_H
-        third = bw // 3
-
-        self.rect_green  = self.canvas.create_rectangle(
-            bx,          by, bx + third,     by + bh,
-            fill='green', outline=''
-        )
-        self.rect_yellow = self.canvas.create_rectangle(
-            bx + third,  by, bx + 2*third,   by + bh,
-            fill='#888800', outline=''
-        )
-        self.rect_red    = self.canvas.create_rectangle(
-            bx + 2*third, by, bx + bw,        by + bh,
-            fill='#660000', outline=''
-        )
-
-        # Texto centrado en la zona amarilla (velocidad actual)
-        self.speed_center_id = self.canvas.create_text(
-            bx + bw // 2, by + bh // 2,
-            text="-- km/h",
-            fill="black",
-            font=("Monospace", 18, "bold"),
-            anchor="center"
-        )
 
         # Texto de dirección de marcha (esquina superior derecha)
         self.dir_id = self.canvas.create_text(
@@ -408,35 +380,42 @@ class GpsGui:
             text=""
         )
 
+        self.speed_center_id = self.canvas.create_text(
+            SCREEN_WIDTH // 2, SCREEN_HEIGHT - 50,
+            text="-- km/h",
+            fill="white",
+            font=("Monospace", 30, "bold"),
+            anchor="center"
+        )
+
     # ── lógica del widget de color ──────────────────────────────
     def _update_speed_widget(self, speed_kmh, vmax_kmh):
         """
-        Activa los colores según el rango:
-          verde  → velocidad < límite * (1 - MARGIN)
-          amarillo → dentro del ±MARGIN del límite
-          rojo   → velocidad > límite * (1 + MARGIN)
+        Actualiza el color del texto y los rectángulos según:
+          Verde: v <= vmax
+          Amarillo: vmax < v <= vmax * 1.10 (hasta 10% de exceso)
+          Rojo: v > vmax * 1.10 (más del 10% de exceso)
         """
-        low  = vmax_kmh * (1 - SPEED_ZONE_MARGIN)
-        high = vmax_kmh * (1 + SPEED_ZONE_MARGIN)
 
-        dim_green  = '#1a4d1a'
-        dim_yellow = '#4d4d00'
-        dim_red    = '#4d0000'
 
-        if speed_kmh < low:
-            cg, cy, cr = 'green',   dim_yellow, dim_red
-        elif speed_kmh <= high:
-            cg, cy, cr = dim_green, 'yellow',   dim_red
+        # Lógica de decisión según tus instrucciones
+        if speed_kmh <= vmax_kmh:
+            # Velocidad correcta o inferior
+            color_texto = "green"
+        elif speed_kmh <= (vmax_kmh * 1.10):
+            # Exceso entre 1% y 10%
+            color_texto = "yellow"
         else:
-            cg, cy, cr = dim_green, dim_yellow, 'red'
+            # Exceso mayor al 10%
+            color_texto = "red"
 
-        self.canvas.itemconfig(self.rect_green,  fill=cg)
-        self.canvas.itemconfig(self.rect_yellow, fill=cy)
-        self.canvas.itemconfig(self.rect_red,    fill=cr)
+
+        # 2. CAMBIAMOS EL COLOR DEL TEXTO (Lo que pediste)
+        # Actualizamos el texto central del widget
         self.canvas.itemconfig(
             self.speed_center_id,
             text=f"{speed_kmh:.1f} km/h",
-            fill='black' if cy == 'yellow' else 'white'
+            fill=color_texto
         )
 
     # ── refresh (misma firma que antes, solo ampliado) ──────────
@@ -512,7 +491,7 @@ def main():
     except FileNotFoundError:
         print(f"Aviso: mapa '{map_file}' no encontrado. Widget de velocidad desactivado.")
 
-    gps = GPS(port, 9600)
+    #gps = GPS(port, 9600)
     gps = GpsMock()
 
     root = tk.Tk()
