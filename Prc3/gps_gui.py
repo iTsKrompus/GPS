@@ -39,42 +39,6 @@ class ElectronicMap:
         return n, e, v, best_idx
 
 
-# ──────────────────────────────────────────────────────────────
-#  NUEVO ② — Detector de sentido de marcha
-#  Acumula los últimos índices visitados en el mapa y decide
-#  si se avanza en sentido creciente (horario) o decreciente
-#  (antihorario). Usa un buffer deslizante para robustez.
-# ──────────────────────────────────────────────────────────────
-class DirectionDetector:
-    BUFFER = 8          # cuántos índices recientes usar
-    MIN_DELTA = 2       # salto mínimo de índice para decidir
-
-    def __init__(self, map_length):
-        self.map_length  = map_length
-        self._history    = []
-        self.direction   = None   # 'CW' | 'CCW' | None
-
-    def update(self, idx):
-        self._history.append(idx)
-        if len(self._history) > self.BUFFER:
-            self._history.pop(0)
-
-        if len(self._history) < 2:
-            return
-
-        # Diferencia circular entre el primer y último índice del buffer
-        first = self._history[0]
-        last  = self._history[-1]
-        delta = last - first
-
-        # Corrección para wrap-around del circuito cerrado
-        half = self.map_length // 2
-        if delta >  half: delta -= self.map_length
-        if delta < -half: delta += self.map_length
-
-        if abs(delta) >= self.MIN_DELTA:
-            self.direction = 'CW' if delta > 0 else 'CCW'
-
 
 # ──────────────────────────────────────────────────────────────
 #  Código original — GPS (sin cambios)
@@ -227,7 +191,7 @@ class GPS:
 #  Código original — GpsMock (sin cambios)
 # ──────────────────────────────────────────────────────────────
 class GpsMock:
-    def __init__(self, speed=6.0):
+    def __init__(self, speed=5.1):
         self.waypoints = [
             (446390, 4470855), # insia
             (446160, 4471000), # ar izq
@@ -337,9 +301,6 @@ class GpsGui:
         self.gps  = gps_instance
         # NUEVO: recibimos el mapa (puede ser None para funcionar sin él)
         self.emap = emap
-        self.direction_detector = (
-            DirectionDetector(len(emap.points)) if emap else None
-        )
 
         self.canvas = tk.Canvas(root, width=SCREEN_WIDTH, height=SCREEN_HEIGHT, bg='black')
         self.canvas.pack()
@@ -370,15 +331,6 @@ class GpsGui:
             font=("Monospace", 11)
         )
 
-
-        # Texto de dirección de marcha (esquina superior derecha)
-        self.dir_id = self.canvas.create_text(
-            SCREEN_WIDTH - 10, 10,
-            anchor="ne",
-            fill="cyan",
-            font=("Monospace", 12, "bold"),
-            text=""
-        )
 
         self.speed_center_id = self.canvas.create_text(
             SCREEN_WIDTH // 2, SCREEN_HEIGHT - 50,
@@ -455,16 +407,6 @@ class GpsGui:
             if self.emap is not None:
                 _, _, vmax, idx = self.emap.nearest_point(gps_x, gps_y)
 
-                # actualizar detector de sentido
-                if self.direction_detector:
-                    self.direction_detector.update(idx)
-                    direction = self.direction_detector.direction
-                    dir_text = {
-                        'CW':  '⟳ Horario',
-                        'CCW': '⟲ Antihorario',
-                        None:  ''
-                    }.get(direction, '')
-                    self.canvas.itemconfig(self.dir_id, text=dir_text)
 
                 self._update_speed_widget(speed_kmh, vmax)
 
