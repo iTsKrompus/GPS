@@ -203,7 +203,7 @@ class GPS:
 #  GpsMock
 # ──────────────────────────────────────────────────────────────
 class GpsMock:
-    def __init__(self, speed=5.1):
+    def __init__(self, speed=4.9):
         self.waypoints = [
             (446390, 4470855),
             (446160, 4471000),
@@ -376,7 +376,7 @@ class GpsGui:
 
     @staticmethod
     def _speed_color(speed_kmh, vmax_kmh):
-        if speed_kmh <= vmax_kmh:
+        if speed_kmh < vmax_kmh * 0.90:
             return "green"
         elif speed_kmh <= vmax_kmh * 1.10:
             return "yellow"
