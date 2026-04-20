@@ -45,7 +45,7 @@ class GPS:
 
     def read_loop(self):
         # umbral para el filtro
-        alpha = 0.15
+        alpha = 1
         while(self.running):
             try:
                 line = self.ser.readline().decode('ascii', errors='replace').strip()
