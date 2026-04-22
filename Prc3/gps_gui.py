@@ -24,14 +24,47 @@ class ElectronicMap:
                     vmax  = float(parts[2])
                     self.points.append((norte, este, vmax))
 
-    def nearest_point(self, utm_este, utm_norte):
-        best_idx  = 0
+    def nearest_point(self, utm_este, utm_norte, last_idx=None, direction=None):
+        """
+        Busca el punto más cercano por distancia euclídea.
+
+        Si se conocen last_idx y direction, restringe la búsqueda a una
+        ventana de puntos hacia adelante en el sentido de marcha detectado,
+        evitando que un punto de la recta opuesta de la pista interfiera.
+
+        Parámetros:
+            utm_este, utm_norte : posición GPS actual en UTM
+            last_idx            : último índice visitado (o None al inicio)
+            direction           : 'CW' | 'CCW' | None
+
+        Retorna: (norte, este, vel_max, idx)
+        """
+        N = len(self.points)
+
+        # ── Sin sentido conocido: búsqueda global normal ──────
+        if last_idx is None or direction is None:
+            candidates = range(N)
+        else:
+            # Ventana de WINDOW_SIZE puntos hacia adelante según el sentido.
+            # Lo suficientemente grande para cubrir varios tramos pero
+            # lo suficientemente pequeña para no llegar al lado opuesto.
+            WINDOW_SIZE = N // 4   # 25 % del mapa — ajustable
+
+            step = 1 if direction == 'CW' else -1
+            candidates = [
+                (last_idx + step * k) % N
+                for k in range(WINDOW_SIZE)
+            ]
+
+        best_idx  = candidates[0]
         best_dist = float('inf')
-        for i, (n, e, v) in enumerate(self.points):
+        for i in candidates:
+            n, e, v = self.points[i]
             d = math.sqrt((e - utm_este)**2 + (n - utm_norte)**2)
             if d < best_dist:
                 best_dist = d
                 best_idx  = i
+
         n, e, v = self.points[best_idx]
         return n, e, v, best_idx
 
@@ -203,7 +236,7 @@ class GPS:
 #  GpsMock
 # ──────────────────────────────────────────────────────────────
 class GpsMock:
-    def __init__(self, speed=4.9):
+    def __init__(self, speed=30):
         self.waypoints = [
             (446390, 4470855),
             (446160, 4471000),
@@ -304,6 +337,10 @@ class GpsGui:
             DirectionDetector(len(emap.points)) if emap else None
         )
 
+        # Último índice visitado en el mapa — se actualiza en cada frame
+        # y se pasa a nearest_point para restringir la búsqueda
+        self._last_map_idx = None
+
         self.canvas = tk.Canvas(root, width=SCREEN_WIDTH, height=SCREEN_HEIGHT, bg='black')
         self.canvas.pack()
 
@@ -339,17 +376,15 @@ class GpsGui:
                 print(f"[Señal] no encontrada: {path}")
 
         self._blank_tk = self._make_blank()
-        # Esquina superior derecha: margen de 10 px desde el borde
         self.signal_id = self.canvas.create_image(
-            SCREEN_WIDTH - SIGNAL_SIZE // 2 - 10,   # x: pegado al borde derecho
-            SIGNAL_SIZE // 2 + 10,                  # y: pegado al borde superior
+            SCREEN_WIDTH - SIGNAL_SIZE // 2 - 10,
+            SIGNAL_SIZE // 2 + 10,
             anchor="center", image=self._blank_tk
         )
 
         # — Sentido de marcha (esquina inferior izquierda) —
-        # anchor="sw" → el punto de anclaje es la esquina inferior izquierda del texto
         self.dir_id = self.canvas.create_text(
-            10, SCREEN_HEIGHT - 10,   # x: margen izquierdo  |  y: margen inferior
+            10, SCREEN_HEIGHT - 10,
             anchor="sw",
             fill="cyan", font=("Monospace", 12, "bold"), text=""
         )
@@ -412,17 +447,27 @@ class GpsGui:
             )
 
             if self.emap is not None:
-                _, _, vmax, idx = self.emap.nearest_point(gps_x, gps_y)
+                # Pasamos el último índice y el sentido detectado para
+                # que nearest_point restrinja la búsqueda hacia adelante
+                direction = (
+                    self.direction_detector.direction
+                    if self.direction_detector else None
+                )
+                _, _, vmax, idx = self.emap.nearest_point(
+                    gps_x, gps_y,
+                    last_idx=self._last_map_idx,
+                    direction=direction
+                )
+                self._last_map_idx = idx   # guardamos para el siguiente frame
 
                 # · Sentido de marcha ·
                 if self.direction_detector:
                     self.direction_detector.update(idx)
-                    direction = self.direction_detector.direction
-                    dir_text  = {
+                    dir_text = {
                         'CW':  '⟳ Horario',
                         'CCW': '⟲ Antihorario',
                         None:  ''
-                    }.get(direction, '')
+                    }.get(self.direction_detector.direction, '')
                     if dir_text != self._prev_dir:
                         self.canvas.itemconfig(self.dir_id, text=dir_text)
                         self._prev_dir = dir_text
