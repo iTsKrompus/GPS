@@ -236,22 +236,24 @@ class GPS:
 #  GpsMock
 # ──────────────────────────────────────────────────────────────
 class GpsMock:
-    def __init__(self, speed=30):
-        self.waypoints = [
-            (446390, 4470855),
-            (446160, 4471000),
-            (446660, 4471000),
-            (446660, 4470700),
-            (446160, 4470700),
-        ]
-        self.speed              = float(speed)
-        self.current_target_idx = 1
-        self.running            = False
-        self.thread             = None
-        self.lock               = threading.Lock()
-        start_x, start_y        = self.waypoints[0]
-        self.pos_x              = float(start_x)
-        self.pos_y              = float(start_y)
+    def __init__(self, emap, speed=15):
+        # Usamos los puntos del mapa electrónico como ruta
+        self.emap_points = emap.points if emap else [(446390, 4470855, 10)]
+        self.speed = float(speed)
+        
+        self.running = False
+        self.thread = None
+        self.lock = threading.Lock()
+        
+        # Lógica de recorrido
+        self.current_idx = 0
+        self.lap_completed = False
+        self.direction = 1  # 1 para Horario (CW), -1 para Antihorario (CCW)
+        
+        start_n, start_e, _ = self.emap_points[0]
+        self.pos_x = float(start_e)
+        self.pos_y = float(start_n)
+        
         self.current_data = {
             'hh': 0, 'mm': 0, 'ss': 0,
             'lat': 40.4167, 'lon': -3.7033,
@@ -262,7 +264,7 @@ class GpsMock:
     def start(self):
         if self.running: return
         self.running = True
-        self.thread  = threading.Thread(target=self.simulate, daemon=True)
+        self.thread = threading.Thread(target=self.simulate, daemon=True)
         self.thread.start()
 
     def stop(self):
@@ -275,23 +277,45 @@ class GpsMock:
 
     def simulate(self):
         dt = 0.05
+        num_points = len(self.emap_points)
+        
         while self.running:
-            target_x, target_y = self.waypoints[self.current_target_idx]
-            dx   = target_x - self.pos_x
-            dy   = target_y - self.pos_y
+            # Seleccionar el siguiente punto según la dirección
+            target_n, target_e, _ = self.emap_points[self.current_idx]
+            
+            dx = target_e - self.pos_x
+            dy = target_n - self.pos_y
             dist = math.sqrt(dx**2 + dy**2)
             step = self.speed * dt
             angle = math.degrees(math.atan2(dx, dy))
+            
             if dist <= step:
-                self.pos_x = float(target_x)
-                self.pos_y = float(target_y)
-                self.current_target_idx = (self.current_target_idx + 1) % len(self.waypoints)
+                self.pos_x = float(target_e)
+                self.pos_y = float(target_n)
+                
+                # Avanzar al siguiente índice
+                self.current_idx += self.direction
+                
+                # Comprobar si ha terminado una vuelta
+                if self.current_idx >= num_points:
+                    # Terminó vuelta horaria, cambiar a antihorario
+                    print("--- VUELTA CW COMPLETADA: CAMBIANDO A CCW ---")
+                    self.direction = -1
+                    self.current_idx = num_points - 1
+                elif self.current_idx < 0:
+                    # Terminó vuelta antihoraria, cambiar a horario
+                    print("--- VUELTA CCW COMPLETADA: CAMBIANDO A CW ---")
+                    self.direction = 1
+                    self.current_idx = 0
             else:
                 self.pos_x += (dx / dist) * step
                 self.pos_y += (dy / dist) * step
-            fake_lat = 40.4167 + (self.pos_y - 512) / 111111.0
-            fake_lon = -3.7033 + (self.pos_x - 512) / (111111.0 * math.cos(math.radians(40.4167)))
+            
+            # Cálculo de tiempo y coordenadas fake
             t = time.localtime()
+            fake_lat = 40.4167 + (self.pos_y - 4470855) / 111111.0
+            fake_lon = -3.7033 + (self.pos_x - 446390) / (111111.0 * math.cos(math.radians(40.4167)))
+            
             with self.lock:
                 self.current_data.update({
                     'x': self.pos_x, 'y': self.pos_y,
@@ -518,7 +542,7 @@ def main():
         print(f"Aviso: mapa '{map_file}' no encontrado. Widget de velocidad desactivado.")
 
     #gps = GPS(port, 57600)
-    gps = GpsMock()
+    gps = GpsMock(emap, 5)
 
     root = tk.Tk()
     root.title("GPS — Práctica 3")
