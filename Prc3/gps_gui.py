@@ -50,22 +50,7 @@ class ElectronicMap:
         return n, e, v, best_idx
 
 
-# ──────────────────────────────────────────────────────────────
-#  DirectionDetector — detección estable del sentido de marcha
-#
-#  Lógica:
-#  1. Mientras no hay sentido confirmado, acumula votos comparando
-#     el ángulo del vehículo con la tangente local del mapa.
-#     Necesita CONFIRM_VOTES consecutivos iguales para confirmarlo.
-#
-#  2. Una vez confirmado, el sentido queda BLOQUEADO y no cambia
-#     por oscilaciones de ángulo en rectas o curvas.
-#
-#  3. Se puede forzar un reset externo llamando a reset(), que
-#     desbloquea el detector para que detecte el nuevo sentido.
-#     En uso real esto se haría cuando el vehículo se detiene;
-#     en el mock se llama directamente al cambiar de vuelta.
-# ──────────────────────────────────────────────────────────────
+
 class DirectionDetector:
     CONFIRM_VOTES = 6   # votos consecutivos iguales para confirmar y bloquear
 
@@ -94,9 +79,7 @@ class DirectionDetector:
         vote = 'CCW' if abs(diff) < 90 else 'CW'
 
         if self._locked:
-            # ── Vigilar si el vehículo empieza a ir en sentido contrario ──
-            # Si hay CONFIRM_VOTES votos consecutivos del sentido opuesto
-            # al bloqueado, se desbloquea y se confirma el nuevo sentido
+            # Si  votos consecutivos del sentido opuesto bloqueado, se ajusta y confirma el nuevo sentido
             if vote != self.direction:
                 self._opposite_votes = getattr(self, '_opposite_votes', 0) + 1
                 if self._opposite_votes >= self.CONFIRM_VOTES:
@@ -394,11 +377,11 @@ class GpsGui:
         self.canvas = tk.Canvas(root, width=SCREEN_WIDTH, height=SCREEN_HEIGHT, bg='black')
         self.canvas.pack()
 
-        # — Mapa de fondo —
+        # — Mapa de fondo
         self.map_img = ImageTk.PhotoImage(Image.open("resources/insia_utm.png"))
         self.map_id  = self.canvas.create_image(0, 0, image=self.map_img, anchor="nw")
 
-        # — Flecha de orientación —
+        # — Flecha de orientación
         self.arrow_pil = Image.open("resources/arrow_64x64.png")
         self.arrow_tk  = ImageTk.PhotoImage(self.arrow_pil)
         self.arrow_id  = self.canvas.create_image(
@@ -406,13 +389,13 @@ class GpsGui:
             image=self.arrow_tk, anchor="center"
         )
 
-        # — Texto lat/lon (esquina superior izquierda) —
+        # — Texto lat/lon 
         self.text_id = self.canvas.create_text(
             10, 10, anchor="nw",
             fill="white", font=("Monospace", 12, "bold")
         )
 
-        # — Señal de velocidad (esquina superior derecha) —
+        # — Señal de velocidad
         self._signal_imgs = {}
         for lim in self.KNOWN_LIMITS:
             path = f"resources/senal_{lim}.png"
@@ -432,21 +415,20 @@ class GpsGui:
             anchor="center", image=self._blank_tk
         )
 
-        # — Sentido de marcha (esquina inferior izquierda) —
+        # — Sentido de marcha
         self.dir_id = self.canvas.create_text(
             10, SCREEN_HEIGHT - 10,
             anchor="sw",
             fill="cyan", font=("Monospace", 12, "bold"), text=""
         )
 
-        # — Velocidad actual grande (centro inferior) —
+        # — Velocidad actual
         self.speed_center_id = self.canvas.create_text(
             SCREEN_WIDTH // 2, SCREEN_HEIGHT - 50,
             text="-- km/h", fill="white",
             font=("Monospace", 30, "bold"), anchor="center"
         )
 
-        # Dirty-check
         self._prev_vmax = None
         self._prev_dir  = None
 
@@ -497,7 +479,7 @@ class GpsGui:
             )
 
             if self.emap is not None:
-                # Buscar punto más cercano con ventana dirigida por sentido
+                # Buscar punto más cercano con ventana  por sentido
                 _, _, vmax, idx = self.emap.nearest_point(
                     gps_x, gps_y,
                     last_idx=self._last_idx,
@@ -505,9 +487,8 @@ class GpsGui:
                 )
                 self._last_idx = idx
 
-                # · Sentido de marcha — se pasa el ángulo del vehículo ·
+                # Se pasa el ángulo del vehículo · para elt sentido
                 if self.direction_detector:
-                    # En el mock: si el sentido de vuelta cambió, resetear el detector
                     if hasattr(self.gps, 'pop_direction_changed') and self.gps.pop_direction_changed():
                         self.direction_detector.reset()
                         self._last_idx          = None
@@ -517,8 +498,7 @@ class GpsGui:
                     self.direction_detector.update(idx, data['angle'])
                     new_dir  = self.direction_detector.direction
 
-                    # Si el sentido cambió (en ruta o por reset del mock),
-                    # limpiar la ventana de búsqueda para evitar puntos erróneos
+                    # Limpiar la ventana de búsqueda tras cambiar el sentido
                     if prev_dir is not None and new_dir != prev_dir:
                         self._last_idx          = None
                         self._current_direction = None
@@ -536,14 +516,14 @@ class GpsGui:
                         self.canvas.itemconfig(self.dir_id, text=dir_text)
                         self._prev_dir = dir_text
 
-                # · Señal de velocidad ·
+                # Señal de velocidad ·
                 limit = self._closest_limit(vmax)
                 if limit != self._prev_vmax:
                     img = self._signal_imgs.get(limit, self._blank_tk)
                     self.canvas.itemconfig(self.signal_id, image=img)
                     self._prev_vmax = limit
 
-                # · Color velocidad central ·
+                # Color velocidad central ·
                 color = self._speed_color(speed_kmh, vmax)
                 self.canvas.itemconfig(
                     self.speed_center_id,
@@ -581,8 +561,8 @@ def main():
     except FileNotFoundError:
         print(f"Aviso: mapa '{map_file}' no encontrado. Widget de velocidad desactivado.")
 
-    #gps = GPS(port, 57600)
-    gps = GpsMock(emap, 30)
+    gps = GPS(port, 57600)
+    #gps = GpsMock(emap, 30)
 
     root = tk.Tk()
     root.title("GPS — Práctica 3")
