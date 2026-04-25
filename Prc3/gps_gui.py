@@ -25,36 +25,17 @@ class ElectronicMap:
                     self.points.append((norte, este, vmax))
 
     def nearest_point(self, utm_este, utm_norte, last_idx=None, direction=None):
-        """
-        Busca el punto más cercano por distancia euclídea.
-
-        Si se conocen last_idx y direction, restringe la búsqueda a una
-        ventana de puntos hacia adelante en el sentido de marcha detectado,
-        evitando que un punto de la recta opuesta de la pista interfiera.
-
-        Parámetros:
-            utm_este, utm_norte : posición GPS actual en UTM
-            last_idx            : último índice visitado (o None al inicio)
-            direction           : 'CW' | 'CCW' | None
-
-        Retorna: (norte, este, vel_max, idx)
-        """
         N = len(self.points)
 
-        # ── Sin sentido conocido: búsqueda global normal ──────
         if last_idx is None or direction is None:
             candidates = range(N)
         else:
-            # Ventana de WINDOW_SIZE puntos hacia adelante según el sentido.
-            # Lo suficientemente grande para cubrir varios tramos pero
-            # lo suficientemente pequeña para no llegar al lado opuesto.
-            WINDOW_SIZE = N // 4   # 25 % del mapa — ajustable
-
+            WINDOW_SIZE = N // 5
+            BACK_MARGIN = 10
             step = 1 if direction == 'CW' else -1
-            candidates = [
-                (last_idx + step * k) % N
-                for k in range(WINDOW_SIZE)
-            ]
+            candidates = []
+            for k in range(-BACK_MARGIN, WINDOW_SIZE):
+                candidates.append((last_idx + step * k) % N)
 
         best_idx  = candidates[0]
         best_dist = float('inf')
@@ -70,31 +51,73 @@ class ElectronicMap:
 
 
 # ──────────────────────────────────────────────────────────────
-#  DirectionDetector
+#  DirectionDetector — detección estable del sentido de marcha
+#
+#  Lógica:
+#  1. Mientras no hay sentido confirmado, acumula votos comparando
+#     el ángulo del vehículo con la tangente local del mapa.
+#     Necesita CONFIRM_VOTES consecutivos iguales para confirmarlo.
+#
+#  2. Una vez confirmado, el sentido queda BLOQUEADO y no cambia
+#     por oscilaciones de ángulo en rectas o curvas.
+#
+#  3. Se puede forzar un reset externo llamando a reset(), que
+#     desbloquea el detector para que detecte el nuevo sentido.
+#     En uso real esto se haría cuando el vehículo se detiene;
+#     en el mock se llama directamente al cambiar de vuelta.
 # ──────────────────────────────────────────────────────────────
 class DirectionDetector:
-    BUFFER    = 8
-    MIN_DELTA = 2
+    CONFIRM_VOTES = 6   # votos consecutivos iguales para confirmar y bloquear
 
-    def __init__(self, map_length):
-        self.map_length = map_length
-        self._history   = []
-        self.direction  = None   # 'CW' | 'CCW' | None
+    def __init__(self, points):
+        self.points    = points
+        self.direction = None    # 'CW' | 'CCW' | None
+        self._locked   = False
+        self._votes    = []
 
-    def update(self, idx):
-        self._history.append(idx)
-        if len(self._history) > self.BUFFER:
-            self._history.pop(0)
-        if len(self._history) < 2:
+    def reset(self):
+        """Desbloquea el detector para que detecte el nuevo sentido."""
+        self._locked   = False
+        self._votes    = []
+        print("[DirectionDetector] Reset — esperando nuevo sentido")
+
+    def update(self, idx, vehicle_angle_deg):
+        if vehicle_angle_deg is None:
             return
-        first = self._history[0]
-        last  = self._history[-1]
-        delta = last - first
-        half  = self.map_length // 2
-        if delta >  half: delta -= self.map_length
-        if delta < -half: delta += self.map_length
-        if abs(delta) >= self.MIN_DELTA:
-            self.direction = 'CW' if delta > 0 else 'CCW'
+
+        N         = len(self.points)
+        n0, e0, _ = self.points[idx]
+        n1, e1, _ = self.points[(idx + 1) % N]
+        map_angle = math.degrees(math.atan2(e1 - e0, n1 - n0))
+
+        diff = (vehicle_angle_deg - map_angle + 180) % 360 - 180
+        vote = 'CCW' if abs(diff) < 90 else 'CW'
+
+        if self._locked:
+            # ── Vigilar si el vehículo empieza a ir en sentido contrario ──
+            # Si hay CONFIRM_VOTES votos consecutivos del sentido opuesto
+            # al bloqueado, se desbloquea y se confirma el nuevo sentido
+            if vote != self.direction:
+                self._opposite_votes = getattr(self, '_opposite_votes', 0) + 1
+                if self._opposite_votes >= self.CONFIRM_VOTES:
+                    self.direction = vote
+                    self._opposite_votes = 0
+                    print(f"[DirectionDetector] Cambio de sentido detectado en ruta: {self.direction}")
+            else:
+                self._opposite_votes = 0
+            return
+
+        # Reiniciar racha si el voto cambia
+        if self._votes and self._votes[-1] != vote:
+            self._votes = []
+
+        self._votes.append(vote)
+
+        if len(self._votes) >= self.CONFIRM_VOTES:
+            self.direction         = vote
+            self._locked           = True
+            self._opposite_votes   = 0
+            print(f"[DirectionDetector] Confirmado y bloqueado: {self.direction}")
 
 
 # ──────────────────────────────────────────────────────────────
@@ -237,23 +260,21 @@ class GPS:
 # ──────────────────────────────────────────────────────────────
 class GpsMock:
     def __init__(self, emap, speed=15):
-        # Usamos los puntos del mapa electrónico como ruta
         self.emap_points = emap.points if emap else [(446390, 4470855, 10)]
         self.speed = float(speed)
-        
-        self.running = False
-        self.thread = None
-        self.lock = threading.Lock()
-        
-        # Lógica de recorrido
-        self.current_idx = 0
-        self.lap_completed = False
-        self.direction = 1  # 1 para Horario (CW), -1 para Antihorario (CCW)
-        
+
+        self.running  = False
+        self.thread   = None
+        self.lock     = threading.Lock()
+
+        self.current_idx      = 0
+        self.direction        = 1   # 1 = CW, -1 = CCW
+        self.direction_changed = False   # flag: la GUI lo lee y resetea el detector
+
         start_n, start_e, _ = self.emap_points[0]
         self.pos_x = float(start_e)
         self.pos_y = float(start_n)
-        
+
         self.current_data = {
             'hh': 0, 'mm': 0, 'ss': 0,
             'lat': 40.4167, 'lon': -3.7033,
@@ -264,7 +285,7 @@ class GpsMock:
     def start(self):
         if self.running: return
         self.running = True
-        self.thread = threading.Thread(target=self.simulate, daemon=True)
+        self.thread  = threading.Thread(target=self.simulate, daemon=True)
         self.thread.start()
 
     def stop(self):
@@ -275,47 +296,51 @@ class GpsMock:
         with self.lock:
             return self.current_data.copy()
 
+    def pop_direction_changed(self):
+        """Devuelve True si el sentido cambió desde la última llamada y resetea el flag."""
+        with self.lock:
+            changed = self.direction_changed
+            self.direction_changed = False
+        return changed
+
     def simulate(self):
-        dt = 0.05
+        dt         = 0.05
         num_points = len(self.emap_points)
-        
+
         while self.running:
-            # Seleccionar el siguiente punto según la dirección
             target_n, target_e, _ = self.emap_points[self.current_idx]
-            
-            dx = target_e - self.pos_x
-            dy = target_n - self.pos_y
-            dist = math.sqrt(dx**2 + dy**2)
-            step = self.speed * dt
+
+            dx    = target_e - self.pos_x
+            dy    = target_n - self.pos_y
+            dist  = math.sqrt(dx**2 + dy**2)
+            step  = self.speed * dt
             angle = math.degrees(math.atan2(dx, dy))
-            
+
             if dist <= step:
                 self.pos_x = float(target_e)
                 self.pos_y = float(target_n)
-                
-                # Avanzar al siguiente índice
                 self.current_idx += self.direction
-                
-                # Comprobar si ha terminado una vuelta
+
                 if self.current_idx >= num_points:
-                    # Terminó vuelta horaria, cambiar a antihorario
                     print("--- VUELTA CW COMPLETADA: CAMBIANDO A CCW ---")
-                    self.direction = -1
+                    self.direction   = -1
                     self.current_idx = num_points - 1
+                    with self.lock:
+                        self.direction_changed = True
                 elif self.current_idx < 0:
-                    # Terminó vuelta antihoraria, cambiar a horario
                     print("--- VUELTA CCW COMPLETADA: CAMBIANDO A CW ---")
-                    self.direction = 1
+                    self.direction   = 1
                     self.current_idx = 0
+                    with self.lock:
+                        self.direction_changed = True
             else:
                 self.pos_x += (dx / dist) * step
                 self.pos_y += (dy / dist) * step
-            
-            # Cálculo de tiempo y coordenadas fake
-            t = time.localtime()
+
+            t        = time.localtime()
             fake_lat = 40.4167 + (self.pos_y - 4470855) / 111111.0
             fake_lon = -3.7033 + (self.pos_x - 446390) / (111111.0 * math.cos(math.radians(40.4167)))
-            
+
             with self.lock:
                 self.current_data.update({
                     'x': self.pos_x, 'y': self.pos_y,
@@ -357,13 +382,14 @@ class GpsGui:
         self.root = root
         self.gps  = gps_instance
         self.emap = emap
-        self.direction_detector = (
-            DirectionDetector(len(emap.points)) if emap else None
-        )
 
-        # Último índice visitado en el mapa — se actualiza en cada frame
-        # y se pasa a nearest_point para restringir la búsqueda
-        self._last_map_idx = None
+        self._last_idx          = None
+        self._current_direction = None
+
+        # DirectionDetector recibe la lista completa de puntos del mapa
+        self.direction_detector = (
+            DirectionDetector(emap.points) if emap else None
+        )
 
         self.canvas = tk.Canvas(root, width=SCREEN_WIDTH, height=SCREEN_HEIGHT, bg='black')
         self.canvas.pack()
@@ -471,27 +497,41 @@ class GpsGui:
             )
 
             if self.emap is not None:
-                # Pasamos el último índice y el sentido detectado para
-                # que nearest_point restrinja la búsqueda hacia adelante
-                direction = (
-                    self.direction_detector.direction
-                    if self.direction_detector else None
-                )
+                # Buscar punto más cercano con ventana dirigida por sentido
                 _, _, vmax, idx = self.emap.nearest_point(
                     gps_x, gps_y,
-                    last_idx=self._last_map_idx,
-                    direction=direction
+                    last_idx=self._last_idx,
+                    direction=self._current_direction
                 )
-                self._last_map_idx = idx   # guardamos para el siguiente frame
+                self._last_idx = idx
 
-                # · Sentido de marcha ·
+                # · Sentido de marcha — se pasa el ángulo del vehículo ·
                 if self.direction_detector:
-                    self.direction_detector.update(idx)
+                    # En el mock: si el sentido de vuelta cambió, resetear el detector
+                    if hasattr(self.gps, 'pop_direction_changed') and self.gps.pop_direction_changed():
+                        self.direction_detector.reset()
+                        self._last_idx          = None
+                        self._current_direction = None
+
+                    prev_dir = self.direction_detector.direction
+                    self.direction_detector.update(idx, data['angle'])
+                    new_dir  = self.direction_detector.direction
+
+                    # Si el sentido cambió (en ruta o por reset del mock),
+                    # limpiar la ventana de búsqueda para evitar puntos erróneos
+                    if prev_dir is not None and new_dir != prev_dir:
+                        self._last_idx          = None
+                        self._current_direction = None
+
+                    self._current_direction = new_dir
+                    self._current_direction = self.direction_detector.direction
+
                     dir_text = {
                         'CW':  '⟳ Horario',
                         'CCW': '⟲ Antihorario',
                         None:  ''
-                    }.get(self.direction_detector.direction, '')
+                    }.get(self._current_direction, '')
+
                     if dir_text != self._prev_dir:
                         self.canvas.itemconfig(self.dir_id, text=dir_text)
                         self._prev_dir = dir_text
@@ -542,7 +582,7 @@ def main():
         print(f"Aviso: mapa '{map_file}' no encontrado. Widget de velocidad desactivado.")
 
     #gps = GPS(port, 57600)
-    gps = GpsMock(emap, 5)
+    gps = GpsMock(emap, 30)
 
     root = tk.Tk()
     root.title("GPS — Práctica 3")
