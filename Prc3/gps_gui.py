@@ -408,7 +408,7 @@ class GpsGui:
             except FileNotFoundError:
                 print(f"[Señal] no encontrada: {path}")
 
-        self._blank_tk = self._make_blank()
+        self._blank_tk = self.make_blank()
         self.signal_id = self.canvas.create_image(
             SCREEN_WIDTH - SIGNAL_SIZE // 2 - 10,
             SIGNAL_SIZE // 2 + 10,
@@ -433,16 +433,16 @@ class GpsGui:
         self._prev_dir  = None
 
     @staticmethod
-    def _make_blank():
+    def make_blank():
         return ImageTk.PhotoImage(
             Image.new("RGBA", (SIGNAL_SIZE, SIGNAL_SIZE), (0, 0, 0, 0))
         )
 
-    def _closest_limit(self, vmax_kmh):
+    def closest_limit(self, vmax_kmh):
         return min(self.KNOWN_LIMITS, key=lambda x: abs(x - vmax_kmh))
 
     @staticmethod
-    def _speed_color(speed_kmh, vmax_kmh):
+    def speed_color(speed_kmh, vmax_kmh):
         if speed_kmh < vmax_kmh * 0.90:
             return "green"
         elif speed_kmh <= vmax_kmh * 1.10:
@@ -456,6 +456,14 @@ class GpsGui:
             gps_x, gps_y = data['x'], data['y']
             speed_ms  = data['speed']
             speed_kmh = speed_ms * 3.6
+
+
+            if data.get('direction_changed'):
+                if self.direction_detector:
+                    self.direction_detector.reset()
+                self._last_idx = None
+                self._current_direction = None
+                print("Reset por cambio de sentido del GPS")
 
             # Texto lat/lon
             self.canvas.itemconfig(
@@ -479,7 +487,7 @@ class GpsGui:
             )
 
             if self.emap is not None:
-                # Buscar punto más cercano con ventana  por sentido
+
                 _, _, vmax, idx = self.emap.nearest_point(
                     gps_x, gps_y,
                     last_idx=self._last_idx,
@@ -487,23 +495,17 @@ class GpsGui:
                 )
                 self._last_idx = idx
 
-                # Se pasa el ángulo del vehículo · para elt sentido
+                # Actualizar el detector de sentido con el nuevo ángulo y punto
                 if self.direction_detector:
-                    if hasattr(self.gps, 'pop_direction_changed') and self.gps.pop_direction_changed():
-                        self.direction_detector.reset()
-                        self._last_idx          = None
-                        self._current_direction = None
-
                     prev_dir = self.direction_detector.direction
                     self.direction_detector.update(idx, data['angle'])
                     new_dir  = self.direction_detector.direction
 
-                    # Limpiar la ventana de búsqueda tras cambiar el sentido
+                    # Limpiar la ventana de búsqueda tras confirmar un cambio de sentido dinámico
                     if prev_dir is not None and new_dir != prev_dir:
-                        self._last_idx          = None
+                        self._last_idx = None
                         self._current_direction = None
 
-                    self._current_direction = new_dir
                     self._current_direction = self.direction_detector.direction
 
                     dir_text = {
@@ -516,15 +518,15 @@ class GpsGui:
                         self.canvas.itemconfig(self.dir_id, text=dir_text)
                         self._prev_dir = dir_text
 
-                # Señal de velocidad ·
-                limit = self._closest_limit(vmax)
+                # Señal de velocidad
+                limit = self.closest_limit(vmax)
                 if limit != self._prev_vmax:
                     img = self._signal_imgs.get(limit, self._blank_tk)
                     self.canvas.itemconfig(self.signal_id, image=img)
                     self._prev_vmax = limit
 
-                # Color velocidad central ·
-                color = self._speed_color(speed_kmh, vmax)
+                # Color velocidad central
+                color = self.speed_color(speed_kmh, vmax)
                 self.canvas.itemconfig(
                     self.speed_center_id,
                     text=f"{speed_kmh:.1f} km/h",
@@ -561,8 +563,8 @@ def main():
     except FileNotFoundError:
         print(f"Aviso: mapa '{map_file}' no encontrado. Widget de velocidad desactivado.")
 
-    gps = GPS(port, 57600)
-    #gps = GpsMock(emap, 30)
+    #gps = GPS(port, 57600)
+    gps = GpsMock(emap, 4.9)
 
     root = tk.Tk()
     root.title("GPS — Práctica 3")
