@@ -5,6 +5,11 @@ import threading
 import tkinter as tk
 from PIL import Image, ImageTk
 import time
+import os
+import io
+import urllib.request
+import urllib.error
+from queue import Queue, Empty
 
 # ──────────────────────────────────────────────────────────────
 #  ElectronicMap
@@ -260,7 +265,7 @@ class GpsMock:
 
         self.current_data = {
             'hh': 0, 'mm': 0, 'ss': 0,
-            'lat': 40.4167, 'lon': -3.7033,
+            'lat': 40.386953, 'lon': -3.631661,
             'x': self.pos_x, 'y': self.pos_y,
             'speed': 0.0, 'angle': 0.0
         }
@@ -321,8 +326,10 @@ class GpsMock:
                 self.pos_y += (dy / dist) * step
 
             t        = time.localtime()
-            fake_lat = 40.4167 + (self.pos_y - 4470855) / 111111.0
-            fake_lon = -3.7033 + (self.pos_x - 446390) / (111111.0 * math.cos(math.radians(40.4167)))
+            # Conversión UTM -> lat/lon aproximada centrada en INSIA
+            # Centro INSIA: UTM(446387, 4470898) <-> (40.386953, -3.631661)
+            fake_lat = 40.386953 + (self.pos_y - 4470898) / 111111.0
+            fake_lon = -3.631661 + (self.pos_x - 446387) / (111111.0 * math.cos(math.radians(40.386953)))
 
             with self.lock:
                 self.current_data.update({
@@ -335,16 +342,186 @@ class GpsMock:
 
 
 # ──────────────────────────────────────────────────────────────
+#  TileMap — fondo basado en tiles de OpenStreetMap (Mapnik estándar)
+# ──────────────────────────────────────────────────────────────
+class TileMap:
+    TILE_SIZE = 256
+    # OSM estándar — Mapnik (más colorido, con verdes/marrones marcados)
+    URL_TEMPLATE = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+    USER_AGENT   = "GPS-Practica3/1.0 (educational use)"
+
+    def __init__(self, zoom, screen_w, screen_h, cache_dir=None):
+        self.zoom     = zoom
+        self.screen_w = screen_w
+        self.screen_h = screen_h
+
+        if cache_dir is None:
+            cache_dir = os.path.join(
+                os.path.expanduser("~"), ".cache", "gps_practica", "tiles"
+            )
+        self.cache_dir = cache_dir
+        os.makedirs(self.cache_dir, exist_ok=True)
+
+        # Tiles ya descargados: (z, x, y) -> PIL.Image
+        self._tiles = {}
+        # Tiles que se están descargando para no pedir dos veces
+        self._pending = set()
+        self._lock = threading.Lock()
+
+        # Cola de descargas pendientes
+        self._download_queue = Queue()
+        self._worker = threading.Thread(target=self._download_worker, daemon=True)
+        self._worker.start()
+
+        # Imagen gris de relleno mientras llega un tile
+        self._placeholder = Image.new(
+            "RGB", (self.TILE_SIZE, self.TILE_SIZE), (220, 220, 220)
+        )
+
+    # ── Conversión Web Mercator: lat/lon → coordenadas de tile (float)
+    def latlon_to_tile_xy(self, lat, lon):
+        # Fórmula estándar del slippy map de OSM
+        lat_rad = math.radians(lat)
+        n = 2.0 ** self.zoom
+        x = (lon + 180.0) / 360.0 * n
+        y = (1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n
+        return x, y
+
+    # ── Lectura desde caché en disco
+    def _cache_path(self, z, x, y):
+        return os.path.join(self.cache_dir, str(z), str(x), f"{y}.png")
+
+    def _load_from_disk(self, z, x, y):
+        path = self._cache_path(z, x, y)
+        if os.path.isfile(path):
+            try:
+                return Image.open(path).convert("RGB")
+            except Exception:
+                return None
+        return None
+
+    # ── Hilo de descarga: procesa la cola sin bloquear la GUI
+    def _download_worker(self):
+        while True:
+            try:
+                z, x, y = self._download_queue.get(timeout=1.0)
+            except Empty:
+                continue
+
+            # El tile puede haber sido servido desde disco mientras esperaba
+            with self._lock:
+                if (z, x, y) in self._tiles:
+                    self._pending.discard((z, x, y))
+                    continue
+
+            img = self._load_from_disk(z, x, y)
+            if img is None:
+                img = self._fetch_tile(z, x, y)
+
+            with self._lock:
+                if img is not None:
+                    self._tiles[(z, x, y)] = img
+                self._pending.discard((z, x, y))
+
+    def _fetch_tile(self, z, x, y):
+        url = self.URL_TEMPLATE.format(z=z, x=x, y=y)
+        req = urllib.request.Request(url, headers={"User-Agent": self.USER_AGENT})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = resp.read()
+        except (urllib.error.URLError, TimeoutError) as e:
+            print(f"[TileMap] Error descargando {z}/{x}/{y}: {e}")
+            return None
+
+        try:
+            img = Image.open(io.BytesIO(data)).convert("RGB")
+        except Exception as e:
+            print(f"[TileMap] Tile inválido {z}/{x}/{y}: {e}")
+            return None
+
+        # Guardar en caché de disco
+        path = self._cache_path(z, x, y)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            with open(path, "wb") as f:
+                f.write(data)
+        except OSError as e:
+            print(f"[TileMap] No se pudo cachear {path}: {e}")
+
+        return img
+
+    # ── Devuelve el tile si está disponible; si no, lo encola y devuelve placeholder
+    def _get_tile(self, z, x, y):
+        with self._lock:
+            if (z, x, y) in self._tiles:
+                return self._tiles[(z, x, y)]
+
+        # Intentar disco de forma síncrona (rápido)
+        img = self._load_from_disk(z, x, y)
+        if img is not None:
+            with self._lock:
+                self._tiles[(z, x, y)] = img
+            return img
+
+        # No está: encolar descarga si no se ha pedido ya
+        with self._lock:
+            if (z, x, y) not in self._pending:
+                self._pending.add((z, x, y))
+                self._download_queue.put((z, x, y))
+
+        return self._placeholder
+
+    # ── Construye una imagen del tamaño de la pantalla centrada en (lat, lon)
+    def render(self, lat, lon):
+        # Centro en coordenadas de tile (con parte fraccionaria)
+        tx_c, ty_c = self.latlon_to_tile_xy(lat, lon)
+
+        # Píxel global del centro (dentro del plano de tiles del zoom actual)
+        px_c = tx_c * self.TILE_SIZE
+        py_c = ty_c * self.TILE_SIZE
+
+        # Esquina superior-izquierda del canvas en píxeles globales
+        px0 = px_c - self.screen_w / 2.0
+        py0 = py_c - self.screen_h / 2.0
+
+        # Rango de tiles que cubren el canvas
+        tx_min = int(math.floor(px0 / self.TILE_SIZE))
+        ty_min = int(math.floor(py0 / self.TILE_SIZE))
+        tx_max = int(math.floor((px0 + self.screen_w) / self.TILE_SIZE))
+        ty_max = int(math.floor((py0 + self.screen_h) / self.TILE_SIZE))
+
+        # Lienzo destino
+        canvas_img = Image.new("RGB", (self.screen_w, self.screen_h), (220, 220, 220))
+
+        n_tiles = 2 ** self.zoom
+        for tx in range(tx_min, tx_max + 1):
+            for ty in range(ty_min, ty_max + 1):
+                # Envolver horizontalmente, descartar Y fuera de rango
+                if ty < 0 or ty >= n_tiles:
+                    continue
+                tx_wrapped = tx % n_tiles
+
+                tile = self._get_tile(self.zoom, tx_wrapped, ty)
+                # Posición del tile dentro del canvas
+                dest_x = int(round(tx * self.TILE_SIZE - px0))
+                dest_y = int(round(ty * self.TILE_SIZE - py0))
+                canvas_img.paste(tile, (dest_x, dest_y))
+
+        return canvas_img
+
+
+# ──────────────────────────────────────────────────────────────
 #  Constantes
 # ──────────────────────────────────────────────────────────────
 SCREEN_WIDTH  = 800
 SCREEN_HEIGHT = 600
-SCALE_X       = 3.4
-SCALE_Y       = 3.2
-REF_UTM_X     = 446390
-REF_UTM_Y     = 4470856
-REF_PX_U      = 820
-REF_PX_V      = 480
+
+# ── Tiles de OpenStreetMap (Mapnik estándar)
+# Zoom 17 ≈ 0.91 m/px en la latitud de INSIA (~40.39ºN).
+# Da contexto urbano suficiente alrededor del recinto.
+TILE_ZOOM = 17
+# Distancia mínima en metros para regenerar el fondo (evita recomponer cada frame)
+MAP_REFRESH_METERS = 2.0
 
 SPEED_WIDGET_Y    = SCREEN_HEIGHT - 60
 SPEED_WIDGET_X    = 10
@@ -377,9 +554,15 @@ class GpsGui:
         self.canvas = tk.Canvas(root, width=SCREEN_WIDTH, height=SCREEN_HEIGHT, bg='black')
         self.canvas.pack()
 
-        # — Mapa de fondo
-        self.map_img = ImageTk.PhotoImage(Image.open("resources/insia_utm.png"))
-        self.map_id  = self.canvas.create_image(0, 0, image=self.map_img, anchor="nw")
+        # — Mapa de fondo basado en tiles de OSM
+        self.tile_map = TileMap(TILE_ZOOM, SCREEN_WIDTH, SCREEN_HEIGHT)
+        # Imagen inicial gris hasta que llegue el primer fix GPS
+        self._bg_pil = Image.new("RGB", (SCREEN_WIDTH, SCREEN_HEIGHT), (220, 220, 220))
+        self._bg_tk  = ImageTk.PhotoImage(self._bg_pil)
+        self.map_id  = self.canvas.create_image(0, 0, image=self._bg_tk, anchor="nw")
+        # Última posición usada para renderizar el fondo (para no recomponer cada frame)
+        self._last_render_x = None
+        self._last_render_y = None
 
         # — Flecha de orientación
         self.arrow_pil = Image.open("resources/arrow_64x64.png")
@@ -477,14 +660,21 @@ class GpsGui:
             self.arrow_tk = ImageTk.PhotoImage(rotated)
             self.canvas.itemconfig(self.arrow_id, image=self.arrow_tk)
 
-            # Posición del mapa
-            u_gps = REF_PX_U + (gps_x - REF_UTM_X) * SCALE_X
-            v_gps = REF_PX_V + (REF_UTM_Y - gps_y)  * SCALE_Y
-            self.canvas.coords(
-                self.map_id,
-                (SCREEN_WIDTH  // 2) - u_gps,
-                (SCREEN_HEIGHT // 2) - v_gps
+            # Posición del mapa: regenerar el fondo de tiles si nos hemos movido
+            # lo suficiente respecto a la última composición
+            need_render = (
+                self._last_render_x is None or
+                math.hypot(gps_x - self._last_render_x,
+                           gps_y - self._last_render_y) >= MAP_REFRESH_METERS
             )
+            if need_render and data['lat'] is not None and data['lon'] is not None:
+                self._bg_pil = self.tile_map.render(data['lat'], data['lon'])
+                self._bg_tk  = ImageTk.PhotoImage(self._bg_pil)
+                self.canvas.itemconfig(self.map_id, image=self._bg_tk)
+                # El fondo cubre toda la pantalla anclado en (0,0)
+                self.canvas.coords(self.map_id, 0, 0)
+                self._last_render_x = gps_x
+                self._last_render_y = gps_y
 
             if self.emap is not None:
 
