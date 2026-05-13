@@ -508,6 +508,12 @@ class TileMap:
                 canvas_img.paste(tile, (dest_x, dest_y))
 
         return canvas_img
+    
+    def set_zoom(self, zoom):
+        with self._lock:
+            self.zoom = zoom
+            self._tiles.clear()  
+            self._pending.clear()
 
 
 # ──────────────────────────────────────────────────────────────
@@ -605,6 +611,31 @@ class GpsGui:
             fill="cyan", font=("Monospace", 12, "bold"), text=""
         )
 
+        # — Botones de zoom
+        self.zoom_label_id = self.canvas.create_text(
+            SCREEN_WIDTH // 2, 10,
+            anchor="n",
+            fill="white", font=("Monospace", 11, "bold"),
+            text=f"Zoom: {TILE_ZOOM}"
+        )
+
+        btn_frame = tk.Frame(root, bg="black")
+        btn_frame.place(x=SCREEN_WIDTH - 90, y=SCREEN_HEIGHT - 55)
+
+        btn_minus = tk.Button(
+            btn_frame, text="  −  ", font=("Monospace", 14, "bold"),
+            bg="#333333", fg="white", relief="flat", activebackground="#555555",
+            command=self.zoom_out
+        )
+        btn_minus.pack(side="left", padx=2)
+
+        btn_plus = tk.Button(
+            btn_frame, text="  +  ", font=("Monospace", 14, "bold"),
+            bg="#333333", fg="white", relief="flat", activebackground="#555555",
+            command=self.zoom_in
+        )
+        btn_plus.pack(side="left", padx=2)
+
         # — Velocidad actual
         self.speed_center_id = self.canvas.create_text(
             SCREEN_WIDTH // 2, SCREEN_HEIGHT - 50,
@@ -614,6 +645,7 @@ class GpsGui:
 
         self._prev_vmax = None
         self._prev_dir  = None
+
 
     @staticmethod
     def make_blank():
@@ -631,7 +663,42 @@ class GpsGui:
         elif speed_kmh <= vmax_kmh * 1.10:
             return "yellow"
         return "red"
+    
+    def zoom_in(self):
+        if self.tile_map.zoom >= 19:
+            return
+        self.tile_map.set_zoom(self.tile_map.zoom + 1)
+        self._last_render_x = None
+        self._last_render_y = None
+        self._redraw_arrow()
+        self.canvas.itemconfig(self.zoom_label_id, text=f"Zoom: {self.tile_map.zoom}")
 
+    def zoom_out(self):
+        if self.tile_map.zoom <= 10:
+            return
+        self.tile_map.set_zoom(self.tile_map.zoom - 1)
+        self._last_render_x = None
+        self._last_render_y = None
+        self._redraw_arrow()
+        self.canvas.itemconfig(self.zoom_label_id, text=f"Zoom: {self.tile_map.zoom}")
+
+    def _arrow_size_for_zoom(self):
+        base_size = 64
+        base_zoom = 17
+        size = int(base_size * (2 ** (self.tile_map.zoom - base_zoom)))
+        return max(16, min(size, 256))
+    
+    def _redraw_arrow(self):
+        arrow_size = self._arrow_size_for_zoom()
+        resized = self.arrow_pil.resize((arrow_size, arrow_size), Image.LANCZOS)
+        angle = 0
+        data = self.gps.get_data()
+        if data.get('angle') is not None:
+            angle = data['angle']
+        rotated = resized.rotate(-angle, resample=Image.BICUBIC)
+        self.arrow_tk = ImageTk.PhotoImage(rotated)
+        self.canvas.itemconfig(self.arrow_id, image=self.arrow_tk)
+    
     def refresh(self):
         data = self.gps.get_data()
 
@@ -656,7 +723,9 @@ class GpsGui:
             )
 
             # Flecha rotada
-            rotated = self.arrow_pil.rotate(-data['angle'], resample=Image.BICUBIC)
+            arrow_size = self._arrow_size_for_zoom()
+            resized = self.arrow_pil.resize((arrow_size, arrow_size), Image.LANCZOS)
+            rotated = resized.rotate(-data['angle'], resample=Image.BICUBIC)
             self.arrow_tk = ImageTk.PhotoImage(rotated)
             self.canvas.itemconfig(self.arrow_id, image=self.arrow_tk)
 
@@ -753,8 +822,8 @@ def main():
     except FileNotFoundError:
         print(f"Aviso: mapa '{map_file}' no encontrado. Widget de velocidad desactivado.")
 
-    #gps = GPS(port, 57600)
-    gps = GpsMock(emap, 4.9)
+    gps = GPS(port, 57600)
+    #gps = GpsMock(emap, 4.9)
 
     root = tk.Tk()
     root.title("GPS — Práctica 3")
