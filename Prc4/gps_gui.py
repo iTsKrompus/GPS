@@ -1,3 +1,5 @@
+from logging import root
+
 import serial
 import math
 import sys
@@ -519,8 +521,13 @@ class TileMap:
 # ──────────────────────────────────────────────────────────────
 #  Constantes
 # ──────────────────────────────────────────────────────────────
-SCREEN_WIDTH  = 800
-SCREEN_HEIGHT = 600
+# SCREEN_WIDTH  = 800
+# SCREEN_HEIGHT = 600
+
+_tmp_root = tk.Tk()
+SCREEN_WIDTH  = _tmp_root.winfo_screenwidth()
+SCREEN_HEIGHT = _tmp_root.winfo_screenheight()
+_tmp_root.destroy()
 
 # ── Tiles de OpenStreetMap (Mapnik estándar)
 # Zoom 17 ≈ 0.91 m/px en la latitud de INSIA (~40.39ºN).
@@ -620,7 +627,7 @@ class GpsGui:
         )
 
         btn_frame = tk.Frame(root, bg="black")
-        btn_frame.place(x=SCREEN_WIDTH - 90, y=SCREEN_HEIGHT - 55)
+        btn_frame.place(relx=1.0, rely=1.0, anchor="se")
 
         btn_minus = tk.Button(
             btn_frame, text="  −  ", font=("Monospace", 14, "bold"),
@@ -642,6 +649,10 @@ class GpsGui:
             text="-- km/h", fill="white",
             font=("Monospace", 30, "bold"), anchor="center"
         )
+
+        self._track_points = [] 
+        self.MAX_TRACK_POINTS = 2000
+        self.track_id = self.canvas.create_line(0, 0, 0, 0, fill="red", width=3, smooth=True)
 
         self._prev_vmax = None
         self._prev_dir  = None
@@ -698,6 +709,41 @@ class GpsGui:
         rotated = resized.rotate(-angle, resample=Image.BICUBIC)
         self.arrow_tk = ImageTk.PhotoImage(rotated)
         self.canvas.itemconfig(self.arrow_id, image=self.arrow_tk)
+
+    def _latlon_to_screen(self, lat, lon, center_lat, center_lon):
+        zoom = self.tile_map.zoom
+        n = 2.0 ** zoom
+
+        def to_tile(la, lo):
+            la_rad = math.radians(la)
+            x = (lo + 180.0) / 360.0 * n
+            y = (1.0 - math.asinh(math.tan(la_rad)) / math.pi) / 2.0 * n
+            return x, y
+
+        cx, cy = to_tile(center_lat, center_lon)
+        px_c = cx * 256
+        py_c = cy * 256
+
+        tx, ty = to_tile(lat, lon)
+        px = tx * 256
+        py = ty * 256
+
+        screen_x = px - px_c + SCREEN_WIDTH  / 2
+        screen_y = py - py_c + SCREEN_HEIGHT / 2
+        return screen_x, screen_y
+    
+    def _redraw_track(self, center_lat, center_lon):
+        if len(self._track_points) < 2:
+            self.canvas.coords(self.track_id, 0, 0, 0, 0)
+            return
+
+        coords = []
+        for lat, lon in self._track_points:
+            sx, sy = self._latlon_to_screen(lat, lon, center_lat, center_lon)
+            coords.extend([sx, sy])
+
+        self.canvas.coords(self.track_id, *coords)
+        self.canvas.tag_raise(self.track_id)  
     
     def refresh(self):
         data = self.gps.get_data()
@@ -744,6 +790,13 @@ class GpsGui:
                 self.canvas.coords(self.map_id, 0, 0)
                 self._last_render_x = gps_x
                 self._last_render_y = gps_y
+
+            if data['lat'] is not None and data['lon'] is not None:
+                self._track_points.append((data['lat'], data['lon']))
+                if len(self._track_points) > self.MAX_TRACK_POINTS:
+                    self._track_points.pop(0)
+                self._redraw_track(data['lat'], data['lon'])
+                self.canvas.tag_raise(self.arrow_id)
 
             if self.emap is not None:
 
@@ -822,13 +875,28 @@ def main():
     except FileNotFoundError:
         print(f"Aviso: mapa '{map_file}' no encontrado. Widget de velocidad desactivado.")
 
-    gps = GPS(port, 57600)
-    #gps = GpsMock(emap, 4.9)
+    #gps = GPS(port, 57600)
+    gps = GpsMock(emap, 4.9)
 
     root = tk.Tk()
-    root.title("GPS — Práctica 3")
+    root.title("GPS — Práctica 4")
+
+    root.attributes('-fullscreen', True)
+
+    def toggle_fullscreen(e=None):
+        root.attributes('-fullscreen', not root.attributes('-fullscreen'))
+
+    def exit_fullscreen(e=None):
+        root.attributes('-fullscreen', False)
+
+    root.bind('<F11>', toggle_fullscreen)
+    root.bind('<Escape>', exit_fullscreen)
 
     gui = GpsGui(root, gps, emap=emap)
+
+    gui.canvas.bind('<F11>', toggle_fullscreen)
+    gui.canvas.bind('<Escape>', exit_fullscreen)
+    gui.canvas.focus_set()
 
     def on_closing():
         gps.stop()
