@@ -380,16 +380,15 @@ class TileMap:
             "RGB", (self.TILE_SIZE, self.TILE_SIZE), (220, 220, 220)
         )
 
-    # ── Conversión Web Mercator: lat/lon → coordenadas de tile (float)
+    
     def latlon_to_tile_xy(self, lat, lon):
-        # Fórmula estándar del slippy map de OSM
         lat_rad = math.radians(lat)
         n = 2.0 ** self.zoom
         x = (lon + 180.0) / 360.0 * n
         y = (1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n
         return x, y
 
-    # ── Lectura desde caché en disco
+    
     def _cache_path(self, z, x, y):
         return os.path.join(self.cache_dir, str(z), str(x), f"{y}.png")
 
@@ -402,7 +401,7 @@ class TileMap:
                 return None
         return None
 
-    # ── Hilo de descarga: procesa la cola sin bloquear la GUI
+    
     def _download_worker(self):
         while True:
             try:
@@ -410,7 +409,6 @@ class TileMap:
             except Empty:
                 continue
 
-            # El tile puede haber sido servido desde disco mientras esperaba
             with self._lock:
                 if (z, x, y) in self._tiles:
                     self._pending.discard((z, x, y))
@@ -441,7 +439,6 @@ class TileMap:
             print(f"[TileMap] Tile inválido {z}/{x}/{y}: {e}")
             return None
 
-        # Guardar en caché de disco
         path = self._cache_path(z, x, y)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         try:
@@ -618,7 +615,7 @@ class GpsGui:
             fill="cyan", font=("Monospace", 12, "bold"), text=""
         )
 
-        # — Botones de zoom
+       
         self.zoom_label_id = self.canvas.create_text(
             SCREEN_WIDTH // 2, 10,
             anchor="n",
@@ -875,8 +872,8 @@ def main():
     except FileNotFoundError:
         print(f"Aviso: mapa '{map_file}' no encontrado. Widget de velocidad desactivado.")
 
-    #gps = GPS(port, 57600)
-    gps = GpsMock(emap, 4.9)
+    gps = GPS(port, 57600)
+    # gps = GpsMock(emap, 4.9)
 
     root = tk.Tk()
     root.title("GPS — Práctica 4")
